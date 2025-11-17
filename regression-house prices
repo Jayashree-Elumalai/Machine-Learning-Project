@@ -1,0 +1,735 @@
+from google.colab import files
+uploaded = files.upload()
+
+!pip install pandas numpy matplotlib seaborn scikit-learn
+!pip install imbalanced-learn xgboost tensorflow shap
+
+# Import
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.model_selection import train_test_split, cross_val_score, GridSearchCV
+from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.ensemble import RandomForestRegressor
+from sklearn.metrics import mean_squared_error, r2_score, mean_absolute_error
+import tensorflow as tf
+from tensorflow import keras
+import warnings
+warnings.filterwarnings('ignore')
+
+# Display options
+pd.set_option('display.max_columns', None)
+plt.style.use('seaborn-v0_8')
+
+print("Libraries imported successfully!")
+
+# dataset
+df = pd.read_csv('train.csv')
+
+print("=" * 50)
+print("DATASET OVERVIEW")
+print("=" * 50)
+print(f"\n Dataset Shape: {df.shape}")
+print(f"   - Rows: {df.shape[0]}")
+print(f"   - Columns: {df.shape[1]}")
+
+print("\n" + "=" * 50)
+print("FIRST 5 ROWS")
+print("=" * 50)
+print(df.head())
+
+print("\n" + "=" * 50)
+print("COLUMN DATA TYPES")
+print("=" * 50)
+print(df.dtypes)
+
+print("\n" + "=" * 50)
+print("BASIC STATISTICS")
+print("=" * 50)
+print(df.describe())
+
+print("\n" + "=" * 50)
+print("TARGET VARIABLE (SalePrice) INFO")
+print("=" * 50)
+print(f"Mean Price: ${df['SalePrice'].mean():,.2f}")
+print(f"Median Price: ${df['SalePrice'].median():,.2f}")
+print(f"Min Price: ${df['SalePrice'].min():,.2f}")
+print(f"Max Price: ${df['SalePrice'].max():,.2f}")
+
+# target variable
+fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+# Histogram
+axes[0].hist(df['SalePrice'], bins=50, color='skyblue', edgecolor='black')
+axes[0].set_title('Distribution of House Prices', fontsize=14, fontweight='bold')
+axes[0].set_xlabel('Sale Price ($)')
+axes[0].set_ylabel('Frequency')
+axes[0].grid(alpha=0.3)
+
+# Box plot
+axes[1].boxplot(df['SalePrice'], vert=True)
+axes[1].set_title('Box Plot of House Prices', fontsize=14, fontweight='bold')
+axes[1].set_ylabel('Sale Price ($)')
+axes[1].grid(alpha=0.3)
+
+plt.tight_layout()
+plt.show()
+
+print(" Graphs complete!")
+
+# missing values
+print("=" * 50)
+print("MISSING VALUES ANALYSIS")
+print("=" * 50)
+
+missing = df.isnull().sum()
+missing_percent = (missing / len(df)) * 100
+missing_df = pd.DataFrame({
+    'Column': missing.index,
+    'Missing_Count': missing.values,
+    'Missing_Percentage': missing_percent.values
+})
+missing_df = missing_df[missing_df['Missing_Count'] > 0].sort_values('Missing_Count', ascending=False)
+
+print(missing_df.to_string(index=False))
+
+# missing data graph
+plt.figure(figsize=(12, 6))
+missing_df_plot = missing_df.head(15)
+plt.barh(missing_df_plot['Column'], missing_df_plot['Missing_Percentage'], color='coral')
+plt.xlabel('Missing Percentage (%)')
+plt.title('Top 15 Columns with Missing Values', fontsize=14, fontweight='bold')
+plt.gca().invert_yaxis()
+plt.grid(alpha=0.3)
+plt.tight_layout()
+plt.show()
+
+#Data Preprocessing
+#missing values
+print("=" * 50)
+print("HANDLING MISSING VALUES")
+print("=" * 50)
+
+# copy
+df_clean = df.copy()
+
+# columns with lots of missing values dropped
+high_missing = ['PoolQC', 'MiscFeature', 'Alley', 'Fence', 'FireplaceQu']
+df_clean = df_clean.drop(columns=high_missing, errors='ignore')
+print(f"Dropped columns with >40% missing values")
+
+# numeric columns filled with median
+numeric_cols = df_clean.select_dtypes(include=['int64', 'float64']).columns
+for col in numeric_cols:
+    if df_clean[col].isnull().sum() > 0:
+        df_clean[col].fillna(df_clean[col].median(), inplace=True)
+
+print(f"Filled numeric missing values with median")
+
+# categorical columns filled with mode (most frequent)
+categorical_cols = df_clean.select_dtypes(include=['object']).columns
+for col in categorical_cols:
+    if df_clean[col].isnull().sum() > 0:
+        df_clean[col].fillna(df_clean[col].mode()[0], inplace=True)
+
+print(f"Filled categorical missing values with mode")
+
+# Verifying no missing values remain
+print(f"\nRemaining missing values: {df_clean.isnull().sum().sum()}")
+print(f"Clean dataset shape: {df_clean.shape}")
+
+#Categorical Variables (Non-numeric Features)
+print("=" * 50)
+print("HANDLING CATEGORICAL VARIABLES")
+print("=" * 50)
+
+# Identify categorical columns
+categorical_columns = df_clean.select_dtypes(include=['object']).columns.tolist()
+print(f"Found {len(categorical_columns)} categorical columns")
+
+# ID column dropped (not useful for prediction)
+if 'Id' in df_clean.columns:
+    df_clean = df_clean.drop('Id', axis=1)
+
+# Label Encoding used for categorical variables
+label_encoders = {}
+for col in categorical_columns:
+    le = LabelEncoder()
+    df_clean[col] = le.fit_transform(df_clean[col].astype(str))
+    label_encoders[col] = le
+
+print(f"Encoded {len(categorical_columns)} categorical columns")
+print(f"Dataset is now fully numeric")
+print(f"Final shape: {df_clean.shape}")
+
+# Handle Outliers
+print("=" * 50)
+print("HANDLING OUTLIERS")
+print("=" * 50)
+
+# outliers removed from target variable (SalePrice) using IQR method
+Q1 = df_clean['SalePrice'].quantile(0.25)
+Q3 = df_clean['SalePrice'].quantile(0.75)
+IQR = Q3 - Q1
+
+lower_bound = Q1 - 1.5 * IQR
+upper_bound = Q3 + 1.5 * IQR
+
+before_count = len(df_clean)
+df_clean = df_clean[(df_clean['SalePrice'] >= lower_bound) &
+                     (df_clean['SalePrice'] <= upper_bound)]
+after_count = len(df_clean)
+
+print(f"Removed {before_count - after_count} outliers from SalePrice")
+print(f"Samples remaining: {after_count}")
+
+#Analyze Natural Imbalance
+print("=" * 70)
+print("ANALYZING NATURAL IMBALANCE IN HOUSE PRICE DATASET")
+print("=" * 70)
+
+# price bins created to demonstrate natural imbalance
+df_clean['PriceBin'] = pd.cut(df_clean['SalePrice'],
+                               bins=[0, 130000, 180000, 250000, 800000],
+                               labels=['Low', 'Medium', 'Medium-High', 'High'])
+
+print("\nDistribution of No.of Houses by Price Range:")
+price_distribution = df_clean['PriceBin'].value_counts().sort_index()
+print(price_distribution)
+
+print("\nPercentage Distribution:")
+price_percentage = df_clean['PriceBin'].value_counts(normalize=True).sort_index() * 100
+print(price_percentage)
+
+# natural imbalance(graphs)
+fig, axes = plt.subplots(1, 2, figsize=(15, 5))
+
+# Bar chart
+axes[0].bar(price_distribution.index, price_distribution.values,
+            color=['#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4'],
+            edgecolor='black', linewidth=1.5)
+axes[0].set_title('Natural Imbalance in House Prices', fontsize=14, fontweight='bold')
+axes[0].set_xlabel('Price Range ($)', fontsize=11)
+axes[0].set_ylabel('Number of Houses', fontsize=11)
+axes[0].grid(alpha=0.3, axis='y')
+
+# value labels on bars
+for i, v in enumerate(price_distribution.values):
+    axes[0].text(i, v + 15, str(v), ha='center', fontweight='bold', fontsize=10)
+
+# Pie chart showing percentage
+axes[1].pie(price_distribution.values, labels=price_distribution.index,
+            autopct='%1.1f%%', startangle=90,
+            colors=['#FF6B6B', '#4ECDC4', '#45B7D1', '#96CEB4'],
+            explode=(0.05, 0, 0, 0.05))
+axes[1].set_title('Percentage Distribution of House Prices', fontsize=14, fontweight='bold')
+
+plt.tight_layout()
+plt.show()
+
+print("\n" + "=" * 70)
+print("KEY FINDINGS - NATURAL IMBALANCE")
+print("=" * 70)
+print(f"The dataset exhibits NATURAL imbalance:")
+print(f"   - Majority of houses ({price_percentage['Medium']:.1f}%) fall in medium price range")
+print(f"   - Fewer houses ({price_percentage['High']:.1f}%) in high-end luxury market")
+print(f"   - This reflects REAL-WORLD housing market distribution")
+print(f"\nThis is an IMBALANCED REGRESSION problem")
+print(f"Total samples after preprocessing: {len(df_clean)}")
+
+
+# PriceBin column dropped (don't need for model training)
+df_clean = df_clean.drop('PriceBin', axis=1)
+
+#Preparing Features and Target
+print("=" * 70)
+print("PREPARING FEATURES (X) AND TARGET (y) FOR MACHINE LEARNING")
+print("=" * 70)
+
+# features (X) and target (y) separated
+X = df_clean.drop('SalePrice', axis=1)# everything except price
+y = df_clean['SalePrice']#only price
+
+print(f"\nFeatures (X) shape: {X.shape}")
+print(f"   - {X.shape[0]} samples")
+print(f"   - {X.shape[1]} features")
+
+print(f"\nTarget (y) shape: {y.shape}")
+print(f"   - {y.shape[0]} house prices to predict")
+
+print(f"\nFeature names:")
+print(list(X.columns[:10]), "... (showing first 10)")
+
+# Feature Scaling (IMPORTANT for Neural Networks)
+print("\n" + "=" * 70)
+print("APPLYING FEATURE SCALING")
+print("=" * 70)
+
+scaler = StandardScaler()
+X_scaled = scaler.fit_transform(X)
+X_scaled = pd.DataFrame(X_scaled, columns=X.columns)
+
+print(f"All features scaled using StandardScaler")
+print(f"   - Mean = 0, Standard Deviation = 1")
+print(f"   - Helps models converge faster")
+
+# Split data into training (80%) and testing (20%) sets
+print("\n" + "=" * 70)
+print("SPLITTING DATA INTO TRAIN AND TEST SETS")
+print("=" * 70)
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X_scaled, y, test_size=0.2, random_state=42, shuffle=True
+)
+
+print(f"\nTraining set: {X_train.shape[0]} samples ({(X_train.shape[0]/len(X))*100:.1f}%)")
+print(f"Testing set:  {X_test.shape[0]} samples ({(X_test.shape[0]/len(X))*100:.1f}%)")
+
+print(f"\n Data is ready for model training!")
+print(f"Training samples: {X_train.shape[0]} (used to train models)")
+print(f"Testing samples: {X_test.shape[0]} (used to evaluate models)")
+
+
+#MODEL 1 - Random Forest Regressor (Traditional ML)
+print("=" * 70)
+print("MODEL 1: RANDOM FOREST REGRESSOR (Traditional ML)")
+print("=" * 70)
+
+# Creating and training Random Forest model
+rf_model = RandomForestRegressor(
+    n_estimators=100,      # Number of decision trees
+    max_depth=20,          # Maximum depth of each tree
+    min_samples_split=5,   # Minimum samples to split a node
+    random_state=42,       # For reproducibility
+    n_jobs=-1              # Use all CPU cores(Parallel processing)
+)
+
+print("\nTraining Random Forest model...")
+print("   - Building 100 decision trees...")
+rf_model.fit(X_train, y_train)
+print("Training complete!")
+
+# Making predictions on test set
+print("\nMaking predictions on test set...")
+y_pred_rf = rf_model.predict(X_test)
+print("Predictions complete!")
+
+# evaluation metrics calculated
+mse_rf = mean_squared_error(y_test, y_pred_rf)
+rmse_rf = np.sqrt(mse_rf)
+mae_rf = mean_absolute_error(y_test, y_pred_rf)
+r2_rf = r2_score(y_test, y_pred_rf)
+
+# Results
+print("\n" + "=" * 70)
+print("RANDOM FOREST - PERFORMANCE METRICS")
+print("=" * 70)
+print(f"\nR² Score (Coefficient of Determination):")
+print(f"   Value: {r2_rf:.4f} ({r2_rf*100:.2f}%)")
+print(f"   Interpretation: Model explains {r2_rf*100:.2f}% of price variance")
+
+print(f"\nRoot Mean Squared Error (RMSE):")
+print(f"   Value: ${rmse_rf:,.2f}")
+print(f"   Interpretation: Average prediction error is ${rmse_rf:,.0f}")
+
+print(f"\nMean Absolute Error (MAE):")
+print(f"   Value: ${mae_rf:,.2f}")
+print(f"   Interpretation: On average, predictions are off by ${mae_rf:,.0f}")
+
+print(f"\nMean Squared Error (MSE):")
+print(f"   Value: ${mse_rf:,.2f}")
+
+# Cross-validation for robustness
+print("\n" + "=" * 70)
+print("PERFORMING 5-FOLD CROSS-VALIDATION")
+print("=" * 70)
+
+cv_scores = cross_val_score(rf_model, X_train, y_train, cv=5,
+                             scoring='r2', n_jobs=-1)
+
+print(f"\nCross-Validation R² Scores:")
+for i, score in enumerate(cv_scores, 1):
+    print(f"   Fold {i}: {score:.4f}")
+
+print(f"\nSummary:")
+print(f"   Mean CV R² Score: {cv_scores.mean():.4f}")
+print(f"   Standard Deviation: ±{cv_scores.std():.4f}")
+print(f"   Model is {'stable and reliable' if cv_scores.std() < 0.05 else 'needs improvement'}")
+
+print("\nRandom Forest evaluation complete!")
+
+
+
+#Random Forest Results (graphs)
+print("=" * 70)
+print("RANDOM FOREST RESULTS GRAPHS")
+print("=" * 70)
+
+# figure with 2 subplots created
+fig, axes = plt.subplots(1, 2, figsize=(15, 6))
+
+# 1. Actual vs Predicted Prices
+axes[0].scatter(y_test, y_pred_rf, alpha=0.6, color='#3498db',
+                edgecolor='black', s=50, linewidths=0.5)
+axes[0].plot([y_test.min(), y_test.max()], [y_test.min(), y_test.max()],
+             'r--', lw=3, label='Perfect Prediction Line')
+axes[0].set_xlabel('Actual Price ($)', fontsize=12, fontweight='bold')
+axes[0].set_ylabel('Predicted Price ($)', fontsize=12, fontweight='bold')
+axes[0].set_title('Random Forest: Actual vs Predicted House Prices',
+                  fontsize=13, fontweight='bold')
+axes[0].legend(fontsize=10)
+axes[0].grid(alpha=0.3)
+
+# R² score added on plot
+axes[0].text(0.05, 0.95, f'R² = {r2_rf:.4f}',
+             transform=axes[0].transAxes, fontsize=12,
+             verticalalignment='top', bbox=dict(boxstyle='round',
+             facecolor='wheat', alpha=0.8))
+
+# 2. Residual Plot (Prediction Errors)
+residuals_rf = y_test - y_pred_rf
+axes[1].scatter(y_pred_rf, residuals_rf, alpha=0.6,
+                color='#e74c3c', edgecolor='black', s=50, linewidths=0.5)
+axes[1].axhline(y=0, color='black', linestyle='--', linewidth=2)
+axes[1].set_xlabel('Predicted Price ($)', fontsize=12, fontweight='bold')
+axes[1].set_ylabel('Residuals (Actual - Predicted)', fontsize=12, fontweight='bold')
+axes[1].set_title('Residual Plot: Checking Model Bias',
+                  fontsize=13, fontweight='bold')
+axes[1].grid(alpha=0.3)
+
+plt.tight_layout()
+plt.show()
+
+# Feature Importance Analysis
+print("\n" + "=" * 70)
+print("ANALYZING FEATURE IMPORTANCE")
+print("=" * 70)
+
+feature_importance_df = pd.DataFrame({
+    'Feature': X.columns,
+    'Importance': rf_model.feature_importances_
+}).sort_values('Importance', ascending=False)
+
+print("\nTop 15 Most Important Features:")
+print(feature_importance_df.head(15).to_string(index=False))
+
+# top 15 features (graph)
+plt.figure(figsize=(12, 7))
+top_15 = feature_importance_df.head(15)
+plt.barh(top_15['Feature'], top_15['Importance'],
+         color='#2ecc71', edgecolor='black', linewidth=1.2)
+plt.xlabel('Importance Score', fontsize=12, fontweight='bold')
+plt.ylabel('Features', fontsize=12, fontweight='bold')
+plt.title('Top 15 Most Important Features for House Price Prediction',
+          fontsize=14, fontweight='bold')
+plt.gca().invert_yaxis()
+plt.grid(alpha=0.3, axis='x')
+plt.tight_layout()
+plt.show()
+
+print("\nGraphs complete!")
+
+#MODEL 2 - Deep Neural Network (Deep Learning)
+print("=" * 70)
+print("MODEL 2: DEEP NEURAL NETWORK (Deep Learning)")
+print("=" * 70)
+
+
+# Deep Neural Network architecture
+dnn_model = keras.Sequential([
+    # Input layer + First hidden layer
+    keras.layers.Dense(128, activation='relu', input_shape=(X_train.shape[1],)),
+    keras.layers.Dropout(0.3),  # tuns off neuron during trainig.Prevent overfitting
+
+    # Second hidden layer
+    keras.layers.Dense(64, activation='relu'),
+    keras.layers.Dropout(0.2),
+
+    # Third hidden layer
+    keras.layers.Dense(32, activation='relu'),
+
+    # Output layer (single neuron for regression)
+    keras.layers.Dense(1)
+])
+
+# Compiling model
+dnn_model.compile(
+    optimizer='adam',                    # Adaptive learning rate optimizer(how model learns)
+    loss='mean_squared_error',           # Loss function for regression(what model minimize)
+    metrics=['mae']                      # Track Mean Absolute Error
+)
+
+print("\nNeural Network Architecture:")
+print("=" * 70)
+dnn_model.summary()
+
+# Deep Neural Network training
+print("\n" + "=" * 70)
+print("TRAINING DEEP NEURAL NETWORK")
+print("=" * 70)
+print("   - Training for 100 epochs...")
+print("   - Using 20% of training data for validation...")
+print("   - Batch size: 32 samples per update")
+
+history = dnn_model.fit(
+    X_train, y_train,
+    epochs=100,               # Number of complete passes through training data
+    batch_size=32,            # Samples per gradient update
+    validation_split=0.2,     # Use 20% of training data for validation
+    verbose=0,                # Silent training (set to 1 to see progress)
+    callbacks=[
+        keras.callbacks.EarlyStopping(
+            monitor='val_loss',
+            patience=10,
+            restore_best_weights=True
+        )
+    ]
+)
+
+print("Training complete!")
+
+# Make predictions
+print("\nMaking predictions on test set...")
+y_pred_dnn = dnn_model.predict(X_test, verbose=0).flatten()
+print("Predictions complete!")
+
+# Calculating evaluation metrics
+mse_dnn = mean_squared_error(y_test, y_pred_dnn)
+rmse_dnn = np.sqrt(mse_dnn)
+mae_dnn = mean_absolute_error(y_test, y_pred_dnn)
+r2_dnn = r2_score(y_test, y_pred_dnn)
+
+# Results
+print("\n" + "=" * 70)
+print("DEEP NEURAL NETWORK - PERFORMANCE METRICS")
+print("=" * 70)
+
+print(f"\nR² Score (Coefficient of Determination):")
+print(f"   Value: {r2_dnn:.4f} ({r2_dnn*100:.2f}%)")
+print(f"   Interpretation: Model explains {r2_dnn*100:.2f}% of price variance")
+
+print(f"\nRoot Mean Squared Error (RMSE):")
+print(f"   Value: ${rmse_dnn:,.2f}")
+print(f"   Interpretation: Average prediction error is ${rmse_dnn:,.0f}")
+
+print(f"\nMean Absolute Error (MAE):")
+print(f"   Value: ${mae_dnn:,.2f}")
+print(f"   Interpretation: On average, predictions are off by ${mae_dnn:,.0f}")
+
+print(f"\nMean Squared Error (MSE):")
+print(f"   Value: ${mse_dnn:,.2f}")
+
+print("\nDeep Neural Network evaluation complete!")
+
+
+# Deep Learning Training & Results(Graphs)
+print("=" * 70)
+print("DEEP NEURAL NETWORK RESULTS (GRAPHS)")
+print("=" * 70)
+
+# figure with 3 subplots
+fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+
+# 1. Training Loss over Epochs
+axes[0].plot(history.history['loss'], label='Training Loss',
+             linewidth=2.5, color='#3498db')
+axes[0].plot(history.history['val_loss'], label='Validation Loss',
+             linewidth=2.5, color='#e74c3c')
+axes[0].set_title('Model Loss During Training', fontsize=13, fontweight='bold')
+axes[0].set_xlabel('Epoch', fontsize=11, fontweight='bold')
+axes[0].set_ylabel('Loss (MSE)', fontsize=11, fontweight='bold')
+axes[0].legend(fontsize=10)
+axes[0].grid(alpha=0.3)
+
+# 2. Training MAE over Epochs
+axes[1].plot(history.history['mae'], label='Training MAE',
+             linewidth=2.5, color='#2ecc71')
+axes[1].plot(history.history['val_mae'], label='Validation MAE',
+             linewidth=2.5, color='#f39c12')
+axes[1].set_title('Mean Absolute Error During Training', fontsize=13, fontweight='bold')
+axes[1].set_xlabel('Epoch', fontsize=11, fontweight='bold')
+axes[1].set_ylabel('MAE ($)', fontsize=11, fontweight='bold')
+axes[1].legend(fontsize=10)
+axes[1].grid(alpha=0.3)
+
+# 3. Actual vs Predicted
+axes[2].scatter(y_test, y_pred_dnn, alpha=0.6, color='#9b59b6',
+                edgecolor='black', s=50, linewidths=0.5)
+axes[2].plot([y_test.min(), y_test.max()], [y_test.min(), y_test.max()],
+             'r--', lw=3, label='Perfect Prediction')
+axes[2].set_xlabel('Actual Price ($)', fontsize=11, fontweight='bold')
+axes[2].set_ylabel('Predicted Price ($)', fontsize=11, fontweight='bold')
+axes[2].set_title('Actual vs Predicted Prices', fontsize=13, fontweight='bold')
+axes[2].legend(fontsize=10)
+axes[2].grid(alpha=0.3)
+
+# Add R² score
+axes[2].text(0.05, 0.95, f'R² = {r2_dnn:.4f}',
+             transform=axes[2].transAxes, fontsize=11,
+             verticalalignment='top', bbox=dict(boxstyle='round',
+             facecolor='wheat', alpha=0.8))
+
+plt.tight_layout()
+plt.show()
+
+print("\nDeep Learning visualizations complete!")
+
+
+#Model Tuning - Hyperparameter Optimization
+print("=" * 70)
+print("MODEL TUNING: HYPERPARAMETER OPTIMIZATION")
+print("=" * 70)
+
+# Define parameter grid for Random Forest
+param_grid = {
+    'n_estimators': [100, 200, 300],       # Number of trees
+    'max_depth': [15, 20, 25],              # Depth of trees
+    'min_samples_split': [2, 5, 10]         # Minimum samples to split
+}
+
+print(f"\nTesting {3*3*3} = 27 different parameter combinations...")
+print(f"   - n_estimators: {param_grid['n_estimators']}")
+print(f"   - max_depth: {param_grid['max_depth']}")
+print(f"   - min_samples_split: {param_grid['min_samples_split']}")
+
+# Perform Grid Search
+print("\nRunning Grid Search...")
+
+grid_search = GridSearchCV(
+    RandomForestRegressor(random_state=42),
+    param_grid,
+    cv=3,                    # 3-fold cross-validation
+    scoring='r2',            # Optimize for R² score
+    n_jobs=-1,               # Use all CPU cores
+    verbose=1
+)
+
+grid_search.fit(X_train, y_train)
+
+print("\nGrid Search complete!")
+
+# best parameters
+print("\n" + "=" * 70)
+print("BEST PARAMETERS FOUND")
+print("=" * 70)
+for param, value in grid_search.best_params_.items():
+    print(f"   {param}: {value}")
+
+print(f"\nBest Cross-Validation R² Score: {grid_search.best_score_:.4f}")
+
+# Training model with best parameters
+print("\nTraining model with optimized parameters...")
+best_rf_model = grid_search.best_estimator_
+y_pred_tuned = best_rf_model.predict(X_test)
+print("Tuned model training complete!")
+
+# Evaluating tuned model
+r2_tuned = r2_score(y_test, y_pred_tuned)
+rmse_tuned = np.sqrt(mean_squared_error(y_test, y_pred_tuned))
+mae_tuned = mean_absolute_error(y_test, y_pred_tuned)
+
+print("\n" + "=" * 70)
+print("TUNED MODEL PERFORMANCE")
+print("=" * 70)
+print(f"\nR² Score: {r2_tuned:.4f} ({r2_tuned*100:.2f}%)")
+print(f"RMSE: ${rmse_tuned:,.2f}")
+print(f"MAE: ${mae_tuned:,.2f}")
+
+# Calculating improvement
+improvement = ((r2_tuned - r2_rf) / r2_rf) * 100
+
+print("\n" + "=" * 70)
+print("IMPROVEMENT ANALYSIS")
+print("=" * 70)
+print(f"   Original R²: {r2_rf:.4f}")
+print(f"   Tuned R²:    {r2_tuned:.4f}")
+print(f"   Improvement: {improvement:+.2f}%")
+
+if improvement > 0:
+    print(f"\nTuning IMPROVED the model by {improvement:.2f}%!")
+else:
+    print(f"\nOriginal model was already well-optimized")
+
+print("\nHyperparameter tuning complete!")
+
+print("=" * 70)
+print("FINAL MODEL COMPARISON - ALL MODELS")
+print("=" * 70)
+
+# comprehensive comparison
+comparison_df = pd.DataFrame({
+    'Model': ['Random Forest (Original)',
+              'Random Forest (Tuned)',
+              'Deep Neural Network'],
+    'R² Score': [r2_rf, r2_tuned, r2_dnn],
+    'RMSE ($)': [rmse_rf, rmse_tuned, rmse_dnn],
+    'MAE ($)': [mae_rf, mae_tuned, mae_dnn]
+})
+
+print("\nPerformance Comparison Table:")
+print("=" * 70)
+print(comparison_df.to_string(index=False))
+
+# Determining best model
+best_model_idx = comparison_df['R² Score'].idxmax()
+best_model_name = comparison_df.loc[best_model_idx, 'Model']
+best_r2 = comparison_df.loc[best_model_idx, 'R² Score']
+
+print("\n" + "=" * 70)
+print("WINNER")
+print("=" * 70)
+print(f"   Best Model: {best_model_name}")
+print(f"   R² Score: {best_r2:.4f} ({best_r2*100:.2f}%)")
+
+# comparison (graphs)
+fig, axes = plt.subplots(1, 3, figsize=(16, 5))
+
+models = comparison_df['Model']
+colors = ['#3498db', '#2ecc71', '#9b59b6']
+
+# R² Score Comparison
+axes[0].bar(range(len(models)), comparison_df['R² Score'],
+            color=colors, alpha=0.8, edgecolor='black', linewidth=1.5)
+axes[0].set_xticks(range(len(models)))
+axes[0].set_xticklabels(models, rotation=15, ha='right')
+axes[0].set_ylabel('R² Score', fontsize=11, fontweight='bold')
+axes[0].set_title('R² Score Comparison', fontsize=13, fontweight='bold')
+axes[0].grid(alpha=0.3, axis='y')
+axes[0].set_ylim([0, 1])
+
+# value labels
+for i, v in enumerate(comparison_df['R² Score']):
+    axes[0].text(i, v + 0.02, f'{v:.4f}', ha='center', fontweight='bold')
+
+# RMSE Comparison
+axes[1].bar(range(len(models)), comparison_df['RMSE ($)'],
+            color=colors, alpha=0.8, edgecolor='black', linewidth=1.5)
+axes[1].set_xticks(range(len(models)))
+axes[1].set_xticklabels(models, rotation=15, ha='right')
+axes[1].set_ylabel('RMSE ($)', fontsize=11, fontweight='bold')
+axes[1].set_title('RMSE Comparison (Lower is Better)', fontsize=13, fontweight='bold')
+axes[1].grid(alpha=0.3, axis='y')
+
+# value labels
+for i, v in enumerate(comparison_df['RMSE ($)']):
+    axes[1].text(i, v + 1000, f'${v:,.0f}', ha='center', fontweight='bold', fontsize=9)
+
+# MAE Comparison
+axes[2].bar(range(len(models)), comparison_df['MAE ($)'],
+            color=colors, alpha=0.8, edgecolor='black', linewidth=1.5)
+axes[2].set_xticks(range(len(models)))
+axes[2].set_xticklabels(models, rotation=15, ha='right')
+axes[2].set_ylabel('MAE ($)', fontsize=11, fontweight='bold')
+axes[2].set_title('MAE Comparison (Lower is Better)', fontsize=13, fontweight='bold')
+axes[2].grid(alpha=0.3, axis='y')
+
+# value labels
+for i, v in enumerate(comparison_df['MAE ($)']):
+    axes[2].text(i, v + 800, f'${v:,.0f}', ha='center', fontweight='bold', fontsize=9)
+
+plt.tight_layout()
+plt.show()
+
+print("\nFinal model comparison complete!")
+print("\n" + "=" * 70)

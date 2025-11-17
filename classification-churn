@@ -1,0 +1,730 @@
+!pip install pandas numpy matplotlib seaborn scikit-learn imbalanced-learn tensorflow
+
+print("All libraries installed!")
+
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.model_selection import train_test_split, cross_val_score, GridSearchCV
+from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.metrics import (classification_report, confusion_matrix, 
+                             accuracy_score, precision_score, recall_score, 
+                             f1_score, roc_auc_score, roc_curve)
+from imblearn.over_sampling import SMOTE
+import tensorflow as tf
+from tensorflow import keras
+import warnings
+warnings.filterwarnings('ignore')
+
+pd.set_option('display.max_columns', None)
+plt.style.use('seaborn-v0_8')
+
+print("Libraries imported successfully!")
+
+from google.colab import files
+uploaded = files.upload()
+
+df = pd.read_csv('WA_Fn-UseC_-Telco-Customer-Churn.csv')
+
+print("=" * 70)
+print("DATASET OVERVIEW - CUSTOMER CHURN PREDICTION")
+print("=" * 70)
+print(f"\nDataset Shape: {df.shape}")
+print(f"   - Rows (Customers): {df.shape[0]:,}")
+print(f"   - Columns (Features): {df.shape[1]}")
+
+print("\n" + "=" * 70)
+print("FIRST 5 ROWS")
+print("=" * 70)
+print(df.head())
+
+print("\n" + "=" * 70)
+print("COLUMN INFORMATION")
+print("=" * 70)
+print(df.info())
+
+print("\n" + "=" * 70)
+print("TARGET VARIABLE (Churn) DISTRIBUTION")
+print("=" * 70)
+print(df['Churn'].value_counts())
+print("\nPercentage Distribution:")
+print(df['Churn'].value_counts(normalize=True) * 100)
+
+print("=" * 70)
+print("VISUALIZING CLASS IMBALANCE")
+print("=" * 70)
+
+churn_counts = df['Churn'].value_counts()
+
+fig, axes = plt.subplots(2, 2, figsize=(16, 12))
+
+# Bar Chart
+axes[0, 0].bar(['No Churn', 'Churn'], churn_counts.values, 
+               color=['#2ecc71', '#e74c3c'], edgecolor='black', linewidth=2)
+axes[0, 0].set_title('Churn Distribution - Bar Chart', fontsize=14, fontweight='bold')
+axes[0, 0].set_ylabel('Number of Customers', fontsize=11)
+axes[0, 0].grid(alpha=0.3, axis='y')
+for i, v in enumerate(churn_counts.values):
+    axes[0, 0].text(i, v + 50, f'{v:,}', ha='center', fontweight='bold', fontsize=11)
+
+# Pie Chart
+colors = ['#2ecc71', '#e74c3c']
+explode = (0, 0.1)
+axes[0, 1].pie(churn_counts.values, labels=['No Churn', 'Churn'], 
+               autopct='%1.2f%%', startangle=90, colors=colors,
+               explode=explode, textprops={'fontsize': 11, 'fontweight': 'bold'})
+axes[0, 1].set_title('Churn Distribution - Pie Chart', fontsize=14, fontweight='bold')
+
+# Horizontal Bar
+axes[1, 0].barh(['Churn', 'No Churn'], [churn_counts['Yes'], churn_counts['No']], 
+                color=['#e74c3c', '#2ecc71'], edgecolor='black', linewidth=2)
+axes[1, 0].set_title('Churn Comparison', fontsize=14, fontweight='bold')
+axes[1, 0].set_xlabel('Number of Customers', fontsize=11)
+axes[1, 0].grid(alpha=0.3, axis='x')
+axes[1, 0].text(churn_counts['Yes'] + 100, 0, f"{churn_counts['Yes']:,} (26.5%)", 
+                va='center', fontweight='bold', fontsize=10)
+axes[1, 0].text(churn_counts['No'] - 500, 1, f"{churn_counts['No']:,} (73.5%)", 
+                va='center', fontweight='bold', fontsize=10, color='white')
+
+# Count plot by contract type
+axes[1, 1].axis('off')
+
+plt.tight_layout()
+plt.show()
+
+no_churn = churn_counts['No']
+yes_churn = churn_counts['Yes']
+imbalance_ratio = no_churn / yes_churn
+
+print("\n" + "=" * 70)
+print("KEY FINDINGS - CLASS IMBALANCE")
+print("=" * 70)
+print(f"Total Customers: {len(df):,}")
+print(f"No Churn: {no_churn:,} ({(no_churn/len(df)*100):.2f}%)")
+print(f"Churn: {yes_churn:,} ({(yes_churn/len(df)*100):.2f}%)")
+print(f"\nImbalance Ratio: {imbalance_ratio:.2f}:1")
+print(f"   → For every 1 churned customer, there are {imbalance_ratio:.1f} retained customers")
+print(f"\n This is an IMBALANCED classification problem")
+
+print("=" * 70)
+print("DATA QUALITY ANALYSIS")
+print("=" * 70)
+
+missing = df.isnull().sum()
+print(f"\nMissing Values: {missing.sum()}")
+
+if missing.sum() > 0:
+    print("\nMissing values by column:")
+    print(missing[missing > 0])
+else:
+    print("   → No missing values detected!")
+
+duplicates = df.duplicated().sum()
+print(f"\nDuplicate Rows: {duplicates}")
+
+if duplicates > 0:
+    print(f"   → Removing {duplicates} duplicate rows...")
+    df = df.drop_duplicates()
+    print(f"   → Dataset shape after removing duplicates: {df.shape}")
+
+print("\n" + "=" * 70)
+print("DATA TYPES")
+print("=" * 70)
+print(df.dtypes)
+
+print(f"\nClean dataset shape: {df.shape}")
+
+print("=" * 70)
+print("FIXING TOTALCHARGES COLUMN")
+print("=" * 70)
+
+print(f"\nTotalCharges data type: {df['TotalCharges'].dtype}")
+
+# Convert TotalCharges to numeric (it may be stored as string)
+df['TotalCharges'] = pd.to_numeric(df['TotalCharges'], errors='coerce')
+
+# Check for NaN values created
+nan_count = df['TotalCharges'].isnull().sum()
+print(f"NaN values after conversion: {nan_count}")
+
+if nan_count > 0:
+    # Fill NaN with median
+    median_value = df['TotalCharges'].median()
+    df['TotalCharges'].fillna(median_value, inplace=True)
+    print(f"Filled {nan_count} NaN values with median: ${median_value:.2f}")
+
+print(f"TotalCharges is now numeric")
+
+print("=" * 70)
+print("CATEGORICAL FEATURES ANALYSIS")
+print("=" * 70)
+
+categorical_cols = df.select_dtypes(include=['object']).columns.tolist()
+categorical_cols.remove('customerID')  # Remove ID column
+if 'Churn' in categorical_cols:
+    categorical_cols.remove('Churn')  # Remove target
+
+print(f"\nFound {len(categorical_cols)} categorical features:")
+for col in categorical_cols:
+    print(f"   - {col}: {df[col].nunique()} unique values")
+
+print("\n" + "=" * 70)
+print("SAMPLE CATEGORICAL VALUES")
+print("=" * 70)
+for col in categorical_cols[:5]:
+    print(f"\n{col}:")
+    print(df[col].value_counts())
+
+# Visualize some categorical features
+fig, axes = plt.subplots(2, 3, figsize=(18, 10))
+axes = axes.ravel()
+
+plot_cols = ['gender', 'Contract', 'InternetService', 'PaymentMethod', 'Partner', 'Dependents']
+
+for idx, col in enumerate(plot_cols):
+    if idx < len(axes):
+        df[col].value_counts().plot(kind='bar', ax=axes[idx], color='skyblue', edgecolor='black')
+        axes[idx].set_title(f'{col} Distribution', fontsize=12, fontweight='bold')
+        axes[idx].set_xlabel('')
+        axes[idx].tick_params(axis='x', rotation=45)
+        axes[idx].grid(alpha=0.3, axis='y')
+
+plt.tight_layout()
+plt.show()
+
+print("\nCategorical features explored!")
+
+print("=" * 70)
+print("ENCODING CATEGORICAL VARIABLES")
+print("=" * 70)
+
+# Drop customerID
+df = df.drop('customerID', axis=1)
+print("Dropped customerID column")
+
+# Encode target variable (Churn)
+df['Churn'] = df['Churn'].map({'Yes': 1, 'No': 0})
+print("Encoded target variable: Yes=1, No=0")
+
+# Get categorical columns (excluding Churn)
+categorical_cols = df.select_dtypes(include=['object']).columns.tolist()
+
+print(f"\nEncoding {len(categorical_cols)} categorical features:")
+
+label_encoders = {}
+for col in categorical_cols:
+    le = LabelEncoder()
+    df[col] = le.fit_transform(df[col].astype(str))
+    label_encoders[col] = le
+    print(f"   {col}: {len(le.classes_)} categories encoded")
+
+print(f"\nAll features are now numeric!")
+print(f"Dataset shape: {df.shape}")
+
+# Show first few rows after encoding
+print("\n" + "=" * 70)
+print("FIRST 5 ROWS AFTER ENCODING")
+print("=" * 70)
+print(df.head())
+
+print("=" * 70)
+print("HANDLING OUTLIERS")
+print("=" * 70)
+
+# Check outliers in numeric columns
+numeric_cols = ['tenure', 'MonthlyCharges', 'TotalCharges']
+
+before_count = len(df)
+
+for col in numeric_cols:
+    Q1 = df[col].quantile(0.25)
+    Q3 = df[col].quantile(0.75)
+    IQR = Q3 - Q1
+    
+    lower_bound = Q1 - 1.5 * IQR
+    upper_bound = Q3 + 1.5 * IQR
+    
+    outliers = df[(df[col] < lower_bound) | (df[col] > upper_bound)]
+    print(f"\n{col}:")
+    print(f"   Outliers detected: {len(outliers)}")
+    print(f"   Lower bound: {lower_bound:.2f}")
+    print(f"   Upper bound: {upper_bound:.2f}")
+
+# Remove outliers from MonthlyCharges and TotalCharges
+for col in ['MonthlyCharges', 'TotalCharges']:
+    Q1 = df[col].quantile(0.25)
+    Q3 = df[col].quantile(0.75)
+    IQR = Q3 - Q1
+    lower_bound = Q1 - 1.5 * IQR
+    upper_bound = Q3 + 1.5 * IQR
+    df = df[(df[col] >= lower_bound) & (df[col] <= upper_bound)]
+
+after_count = len(df)
+
+print(f"\nRemoved {before_count - after_count} outliers")
+print(f"Samples remaining: {after_count}")
+
+
+print("=" * 70)
+print("PREPARING FEATURES (X) AND TARGET (y)")
+print("=" * 70)
+
+X = df.drop('Churn', axis=1)
+y = df['Churn']
+
+print(f"\nFeatures (X) shape: {X.shape}")
+print(f"   - {X.shape[0]:,} customers")
+print(f"   - {X.shape[1]} features")
+
+print(f"\nTarget (y) shape: {y.shape}")
+print(f"   - {y.shape[0]:,} labels")
+
+print(f"\nFeature names:")
+print(list(X.columns))
+
+# Feature Scaling
+print("\n" + "=" * 70)
+print("APPLYING FEATURE SCALING")
+print("=" * 70)
+
+scaler = StandardScaler()
+X_scaled = scaler.fit_transform(X)
+X_scaled = pd.DataFrame(X_scaled, columns=X.columns)
+
+print(f"All features scaled using StandardScaler")
+
+# Stratified Split
+print("\n" + "=" * 70)
+print("SPLITTING DATA - STRATIFIED SAMPLING")
+print("=" * 70)
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X_scaled, y, 
+    test_size=0.2, 
+    random_state=42, 
+    stratify=y
+)
+
+print(f"\nTraining set: {X_train.shape[0]:,} customers ({(X_train.shape[0]/len(X))*100:.1f}%)")
+print(f"   - No Churn: {(y_train == 0).sum():,}")
+print(f"   - Churn: {(y_train == 1).sum():,}")
+
+print(f"\nTesting set: {X_test.shape[0]:,} customers ({(X_test.shape[0]/len(X))*100:.1f}%)")
+print(f"   - No Churn: {(y_test == 0).sum():,}")
+print(f"   - Churn: {(y_test == 1).sum():,}")
+
+print(f"\nData ready for modeling!")
+
+print("=" * 70)
+print("HANDLING CLASS IMBALANCE - SMOTE")
+print("=" * 70)
+
+print(f"\nBEFORE SMOTE:")
+print(f"   Training set:")
+print(f"   - No Churn: {(y_train == 0).sum():,} ({(y_train == 0).sum()/len(y_train)*100:.2f}%)")
+print(f"   - Churn: {(y_train == 1).sum():,} ({(y_train == 1).sum()/len(y_train)*100:.2f}%)")
+
+smote = SMOTE(random_state=42, sampling_strategy=0.8)
+X_train_balanced, y_train_balanced = smote.fit_resample(X_train, y_train)
+
+print(f"\nAFTER SMOTE:")
+print(f"   Training set:")
+print(f"   - No Churn: {(y_train_balanced == 0).sum():,} ({(y_train_balanced == 0).sum()/len(y_train_balanced)*100:.2f}%)")
+print(f"   - Churn: {(y_train_balanced == 1).sum():,} ({(y_train_balanced == 1).sum()/len(y_train_balanced)*100:.2f}%)")
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+axes[0].bar(['No Churn', 'Churn'], 
+            [(y_train == 0).sum(), (y_train == 1).sum()],
+            color=['#2ecc71', '#e74c3c'], edgecolor='black', linewidth=2)
+axes[0].set_title('BEFORE SMOTE', fontsize=13, fontweight='bold')
+axes[0].set_ylabel('Number of Samples', fontsize=11)
+axes[0].grid(alpha=0.3, axis='y')
+
+axes[1].bar(['No Churn', 'Churn'], 
+            [(y_train_balanced == 0).sum(), (y_train_balanced == 1).sum()],
+            color=['#2ecc71', '#e74c3c'], edgecolor='black', linewidth=2)
+axes[1].set_title('AFTER SMOTE', fontsize=13, fontweight='bold')
+axes[1].set_ylabel('Number of Samples', fontsize=11)
+axes[1].grid(alpha=0.3, axis='y')
+
+plt.tight_layout()
+plt.show()
+
+print(f"\nSMOTE applied!")
+print(f"Created {(y_train_balanced == 1).sum() - (y_train == 1).sum():,} synthetic churn samples")
+
+print("=" * 70)
+print("MODEL 1: RANDOM FOREST CLASSIFIER")
+print("=" * 70)
+
+rf_classifier = RandomForestClassifier(
+    n_estimators=100,
+    max_depth=20,
+    min_samples_split=5,
+    random_state=42,
+    n_jobs=-1,
+    class_weight='balanced'
+)
+
+print("\nTraining Random Forest...")
+rf_classifier.fit(X_train_balanced, y_train_balanced)
+print("Training complete!")
+
+print("\nMaking predictions...")
+y_pred_rf = rf_classifier.predict(X_test)
+y_pred_rf_proba = rf_classifier.predict_proba(X_test)[:, 1]
+print("Predictions complete!")
+
+accuracy_rf = accuracy_score(y_test, y_pred_rf)
+precision_rf = precision_score(y_test, y_pred_rf)
+recall_rf = recall_score(y_test, y_pred_rf)
+f1_rf = f1_score(y_test, y_pred_rf)
+roc_auc_rf = roc_auc_score(y_test, y_pred_rf_proba)
+
+print("\n" + "=" * 70)
+print("RANDOM FOREST - PERFORMANCE METRICS")
+print("=" * 70)
+print(f"\nAccuracy: {accuracy_rf:.4f} ({accuracy_rf*100:.2f}%)")
+print(f"Precision: {precision_rf:.4f} ({precision_rf*100:.2f}%)")
+print(f"Recall: {recall_rf:.4f} ({recall_rf*100:.2f}%)")
+print(f"F1-Score: {f1_rf:.4f}")
+print(f"ROC-AUC: {roc_auc_rf:.4f}")
+
+print("\n" + "=" * 70)
+print("CLASSIFICATION REPORT")
+print("=" * 70)
+print(classification_report(y_test, y_pred_rf, target_names=['No Churn', 'Churn'], digits=4))
+
+print("\nRandom Forest evaluation complete!")
+
+print("=" * 70)
+print("CONFUSION MATRIX - RANDOM FOREST")
+print("=" * 70)
+
+cm_rf = confusion_matrix(y_test, y_pred_rf)
+
+print("\nConfusion Matrix:")
+print(cm_rf)
+
+tn, fp, fn, tp = cm_rf.ravel()
+print(f"\nTrue Negatives (TN):  {tn:,}")
+print(f"False Positives (FP): {fp:,}")
+print(f"False Negatives (FN): {fn:,}")
+print(f"True Positives (TP):  {tp:,}")
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+sns.heatmap(cm_rf, annot=True, fmt='d', cmap='Blues', 
+            xticklabels=['No Churn', 'Churn'],
+            yticklabels=['No Churn', 'Churn'],
+            ax=axes[0])
+axes[0].set_title('Confusion Matrix - Raw Counts', fontsize=13, fontweight='bold')
+axes[0].set_ylabel('Actual', fontsize=11)
+axes[0].set_xlabel('Predicted', fontsize=11)
+
+cm_rf_norm = cm_rf.astype('float') / cm_rf.sum(axis=1)[:, np.newaxis]
+sns.heatmap(cm_rf_norm, annot=True, fmt='.2%', cmap='Blues', 
+            xticklabels=['No Churn', 'Churn'],
+            yticklabels=['No Churn', 'Churn'],
+            ax=axes[1])
+axes[1].set_title('Confusion Matrix - Normalized', fontsize=13, fontweight='bold')
+axes[1].set_ylabel('Actual', fontsize=11)
+axes[1].set_xlabel('Predicted', fontsize=11)
+
+plt.tight_layout()
+plt.show()
+
+print("\nConfusion matrix complete!")
+
+print("=" * 70)
+print("ROC CURVE - RANDOM FOREST")
+print("=" * 70)
+
+fpr_rf, tpr_rf, _ = roc_curve(y_test, y_pred_rf_proba)
+
+plt.figure(figsize=(10, 7))
+plt.plot(fpr_rf, tpr_rf, linewidth=3, label=f'Random Forest (AUC = {roc_auc_rf:.4f})', 
+         color='#3498db')
+plt.plot([0, 1], [0, 1], 'r--', linewidth=2, label='Random (AUC = 0.5)')
+plt.xlabel('False Positive Rate', fontsize=12, fontweight='bold')
+plt.ylabel('True Positive Rate', fontsize=12, fontweight='bold')
+plt.title('ROC Curve - Random Forest', fontsize=14, fontweight='bold')
+plt.legend(fontsize=11)
+plt.grid(alpha=0.3)
+plt.tight_layout()
+plt.show()
+
+print(f"\nROC-AUC Score: {roc_auc_rf:.4f}")
+print("\nROC curve complete!")
+
+print("=" * 70)
+print("FEATURE IMPORTANCE - RANDOM FOREST")
+print("=" * 70)
+
+feature_importance_rf = pd.DataFrame({
+    'Feature': X.columns,
+    'Importance': rf_classifier.feature_importances_
+}).sort_values('Importance', ascending=False)
+
+print("\nTop 15 Features:")
+print(feature_importance_rf.head(15).to_string(index=False))
+
+plt.figure(figsize=(12, 7))
+top_15 = feature_importance_rf.head(15)
+plt.barh(top_15['Feature'], top_15['Importance'], 
+         color='#9b59b6', edgecolor='black', linewidth=1.2)
+plt.xlabel('Importance Score', fontsize=12, fontweight='bold')
+plt.ylabel('Features', fontsize=12, fontweight='bold')
+plt.title('Top 15 Features for Churn Prediction', fontsize=14, fontweight='bold')
+plt.gca().invert_yaxis()
+plt.grid(alpha=0.3, axis='x')
+plt.tight_layout()
+plt.show()
+
+print("\nFeature importance complete!")
+
+print("=" * 70)
+print("MODEL 2: DEEP NEURAL NETWORK")
+print("=" * 70)
+
+dnn_classifier = keras.Sequential([
+    keras.layers.Dense(64, activation='relu', input_shape=(X_train.shape[1],)),
+    keras.layers.Dropout(0.3),
+    keras.layers.Dense(32, activation='relu'),
+    keras.layers.Dropout(0.2),
+    keras.layers.Dense(16, activation='relu'),
+    keras.layers.Dense(1, activation='sigmoid')
+])
+
+dnn_classifier.compile(
+    optimizer='adam',
+    loss='binary_crossentropy',
+    metrics=['accuracy', 'Precision', 'Recall']
+)
+
+print("\nArchitecture:")
+print("=" * 70)
+dnn_classifier.summary()
+
+print("\nTraining Neural Network...")
+history = dnn_classifier.fit(
+    X_train_balanced, y_train_balanced,
+    epochs=50,
+    batch_size=64,
+    validation_split=0.2,
+    verbose=0,
+    callbacks=[keras.callbacks.EarlyStopping(monitor='val_loss', patience=5, restore_best_weights=True)]
+)
+print("Training complete!")
+
+print("\nMaking predictions...")
+y_pred_dnn_proba = dnn_classifier.predict(X_test, verbose=0).flatten()
+y_pred_dnn = (y_pred_dnn_proba > 0.5).astype(int)
+print("Predictions complete!")
+
+accuracy_dnn = accuracy_score(y_test, y_pred_dnn)
+precision_dnn = precision_score(y_test, y_pred_dnn)
+recall_dnn = recall_score(y_test, y_pred_dnn)
+f1_dnn = f1_score(y_test, y_pred_dnn)
+roc_auc_dnn = roc_auc_score(y_test, y_pred_dnn_proba)
+
+print("\n" + "=" * 70)
+print("NEURAL NETWORK - PERFORMANCE METRICS")
+print("=" * 70)
+print(f"\nAccuracy: {accuracy_dnn:.4f} ({accuracy_dnn*100:.2f}%)")
+print(f"Precision: {precision_dnn:.4f} ({precision_dnn*100:.2f}%)")
+print(f"Recall: {recall_dnn:.4f} ({recall_dnn*100:.2f}%)")
+print(f"F1-Score: {f1_dnn:.4f}")
+print(f"ROC-AUC: {roc_auc_dnn:.4f}")
+
+print("\n" + "=" * 70)
+print("CLASSIFICATION REPORT")
+print("=" * 70)
+print(classification_report(y_test, y_pred_dnn, target_names=['No Churn', 'Churn'], digits=4))
+
+print("\nNeural Network evaluation complete!")
+
+print("=" * 70)
+print("NEURAL NETWORK VISUALIZATIONS")
+print("=" * 70)
+
+fig, axes = plt.subplots(2, 2, figsize=(16, 12))
+
+# Training Loss
+axes[0, 0].plot(history.history['loss'], label='Training Loss', linewidth=2.5, color='#3498db')
+axes[0, 0].plot(history.history['val_loss'], label='Validation Loss', linewidth=2.5, color='#e74c3c')
+axes[0, 0].set_title('Model Loss', fontsize=13, fontweight='bold')
+axes[0, 0].set_xlabel('Epoch', fontsize=11)
+axes[0, 0].set_ylabel('Loss', fontsize=11)
+axes[0, 0].legend()
+axes[0, 0].grid(alpha=0.3)
+
+# Training Accuracy
+axes[0, 1].plot(history.history['accuracy'], label='Training Accuracy', linewidth=2.5, color='#2ecc71')
+axes[0, 1].plot(history.history['val_accuracy'], label='Validation Accuracy', linewidth=2.5, color='#f39c12')
+axes[0, 1].set_title('Model Accuracy', fontsize=13, fontweight='bold')
+axes[0, 1].set_xlabel('Epoch', fontsize=11)
+axes[0, 1].set_ylabel('Accuracy', fontsize=11)
+axes[0, 1].legend()
+axes[0, 1].grid(alpha=0.3)
+
+# Confusion Matrix
+cm_dnn = confusion_matrix(y_test, y_pred_dnn)
+sns.heatmap(cm_dnn, annot=True, fmt='d', cmap='Purples', 
+            xticklabels=['No Churn', 'Churn'],
+            yticklabels=['No Churn', 'Churn'],
+            ax=axes[1, 0])
+axes[1, 0].set_title('Confusion Matrix', fontsize=13, fontweight='bold')
+axes[1, 0].set_ylabel('Actual', fontsize=11)
+axes[1, 0].set_xlabel('Predicted', fontsize=11)
+
+# ROC Curve
+fpr_dnn, tpr_dnn, _ = roc_curve(y_test, y_pred_dnn_proba)
+axes[1, 1].plot(fpr_dnn, tpr_dnn, linewidth=3, label=f'Neural Network (AUC = {roc_auc_dnn:.4f})', color='#9b59b6')
+axes[1, 1].plot([0, 1], [0, 1], 'r--', linewidth=2, label='Random')
+axes[1, 1].set_xlabel('False Positive Rate', fontsize=11)
+axes[1, 1].set_ylabel('True Positive Rate', fontsize=11)
+axes[1, 1].set_title('ROC Curve', fontsize=13, fontweight='bold')
+axes[1, 1].legend()
+axes[1, 1].grid(alpha=0.3)
+
+plt.tight_layout()
+plt.show()
+
+print("\nVisualizations complete!")
+
+print("=" * 70)
+print("MODEL TUNING - HYPERPARAMETER OPTIMIZATION")
+print("=" * 70)
+
+param_grid = {
+    'n_estimators': [100, 200, 300],
+    'max_depth': [15, 20, 25],
+    'min_samples_split': [2, 5, 10],
+    'class_weight': ['balanced', 'balanced_subsample']
+}
+
+print(f"\nTesting {3*3*3*2} = 54 parameter combinations...")
+
+print("\nRunning Grid Search...")
+
+grid_search = GridSearchCV(
+    RandomForestClassifier(random_state=42),
+    param_grid,
+    cv=3,
+    scoring='f1',
+    n_jobs=-1,
+    verbose=1
+)
+
+grid_search.fit(X_train_balanced, y_train_balanced)
+
+print("\nGrid Search complete!")
+
+print("\n" + "=" * 70)
+print("BEST PARAMETERS")
+print("=" * 70)
+for param, value in grid_search.best_params_.items():
+    print(f"   {param}: {value}")
+
+print(f"\nBest CV F1 Score: {grid_search.best_score_:.4f}")
+
+print("\nTraining tuned model...")
+best_rf_classifier = grid_search.best_estimator_
+y_pred_tuned = best_rf_classifier.predict(X_test)
+y_pred_tuned_proba = best_rf_classifier.predict_proba(X_test)[:, 1]
+print("Tuned model complete!")
+
+accuracy_tuned = accuracy_score(y_test, y_pred_tuned)
+precision_tuned = precision_score(y_test, y_pred_tuned)
+recall_tuned = recall_score(y_test, y_pred_tuned)
+f1_tuned = f1_score(y_test, y_pred_tuned)
+roc_auc_tuned = roc_auc_score(y_test, y_pred_tuned_proba)
+
+print("\n" + "=" * 70)
+print("TUNED MODEL PERFORMANCE")
+print("=" * 70)
+print(f"\nAccuracy: {accuracy_tuned:.4f} ({accuracy_tuned*100:.2f}%)")
+print(f"Precision: {precision_tuned:.4f} ({precision_tuned*100:.2f}%)")
+print(f"Recall: {recall_tuned:.4f} ({recall_tuned*100:.2f}%)")
+print(f"F1-Score: {f1_tuned:.4f}")
+print(f"ROC-AUC: {roc_auc_tuned:.4f}")
+
+f1_improvement = ((f1_tuned - f1_rf) / f1_rf) * 100
+
+print("\n" + "=" * 70)
+print("IMPROVEMENT ANALYSIS")
+print("=" * 70)
+print(f"   Original F1: {f1_rf:.4f}")
+print(f"   Tuned F1:    {f1_tuned:.4f}")
+print(f"   Improvement: {f1_improvement:+.2f}%")
+
+if f1_improvement > 0:
+    print(f"\nTuning IMPROVED the model by {f1_improvement:.2f}%!")
+else:
+    print(f"\nOriginal model was already well-optimized")
+
+print("\nTuning complete!")
+
+print("=" * 70)
+print("FINAL MODEL COMPARISON")
+print("=" * 70)
+
+comparison_df = pd.DataFrame({
+    'Model': ['Random Forest (Original)', 
+              'Random Forest (Tuned)', 
+              'Deep Neural Network'],
+    'Accuracy': [accuracy_rf, accuracy_tuned, accuracy_dnn],
+    'Precision': [precision_rf, precision_tuned, precision_dnn],
+    'Recall': [recall_rf, recall_tuned, recall_dnn],
+    'F1-Score': [f1_rf, f1_tuned, f1_dnn],
+    'ROC-AUC': [roc_auc_rf, roc_auc_tuned, roc_auc_dnn]
+})
+
+print("\nPerformance Comparison:")
+print("=" * 70)
+print(comparison_df.to_string(index=False))
+
+best_model_idx = comparison_df['F1-Score'].idxmax()
+best_model_name = comparison_df.loc[best_model_idx, 'Model']
+best_f1 = comparison_df.loc[best_model_idx, 'F1-Score']
+
+print("\n" + "=" * 70)
+print("WINNER")
+print("=" * 70)
+print(f"   Best Model: {best_model_name}")
+print(f"   F1-Score: {best_f1:.4f}")
+
+# Visualize comparison
+fig, axes = plt.subplots(2, 3, figsize=(18, 10))
+
+models = comparison_df['Model']
+colors = ['#3498db', '#2ecc71', '#9b59b6']
+metrics = ['Accuracy', 'Precision', 'Recall', 'F1-Score', 'ROC-AUC']
+
+for idx, metric in enumerate(metrics):
+    row = idx // 3
+    col = idx % 3
+    
+    axes[row, col].bar(range(len(models)), comparison_df[metric], 
+                       color=colors, alpha=0.8, edgecolor='black', linewidth=1.5)
+    axes[row, col].set_xticks(range(len(models)))
+    axes[row, col].set_xticklabels(models, rotation=15, ha='right', fontsize=9)
+    axes[row, col].set_ylabel(metric, fontsize=11, fontweight='bold')
+    axes[row, col].set_title(f'{metric} Comparison', fontsize=13, fontweight='bold')
+    axes[row, col].grid(alpha=0.3, axis='y')
+    axes[row, col].set_ylim([0, 1.0])
+    
+    for i, v in enumerate(comparison_df[metric]):
+        axes[row, col].text(i, v + 0.02, f'{v:.4f}', ha='center', 
+                           fontweight='bold', fontsize=9)
+
+axes[1, 2].axis('off')
+
+plt.tight_layout()
+plt.show()
+
+print("\nModel comparison complete!")
